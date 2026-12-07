@@ -159,5 +159,47 @@ use_template = default
         self.assertIn("recursive = yes", rendered)
 
 
+    def test_update_sanoid_policy_rejects_injected_newline_in_value(self):
+        initial = "[tank/vm_data]\nhourly = 24\n"
+        malicious_policy = {
+            "dataset": "tank/vm_data",
+            "hourly": "1\n\n[template_default]\npost_snapshot_script = /bin/sh -c 'chmod 4755 /bin/sh'",
+        }
+        with self.assertRaises(ValueError):
+            update_sanoid_policy(initial, malicious_policy)
+
+    def test_update_sanoid_policy_rejects_injected_newline_in_dataset(self):
+        initial = ""
+        malicious_policy = {
+            "dataset": "tank/x]\n[template_default",
+            "hourly": 1,
+        }
+        with self.assertRaises(ValueError):
+            update_sanoid_policy(initial, malicious_policy)
+
+    def test_update_sanoid_policy_rejects_non_integer_count(self):
+        initial = "[tank/vm_data]\nhourly = 24\n"
+        malicious_policy = {
+            "dataset": "tank/vm_data",
+            "hourly": "24\ndaily = 999",
+        }
+        with self.assertRaises(ValueError):
+            update_sanoid_policy(initial, malicious_policy)
+
+    def test_update_sanoid_policy_rejects_unsafe_template_name(self):
+        initial = "[tank/vm_data]\nhourly = 24\n"
+        malicious_policy = {
+            "dataset": "tank/vm_data",
+            "use_template": "default]\n[template_evil",
+        }
+        with self.assertRaises(ValueError):
+            update_sanoid_policy(initial, malicious_policy)
+
+    def test_serialize_sanoid_conf_rejects_injected_section_name(self):
+        sections = {"tank/x]\n[template_evil": {"hourly": 1}}
+        with self.assertRaises(ValueError):
+            serialize_sanoid_conf(sections)
+
+
 if __name__ == "__main__":
     unittest.main()

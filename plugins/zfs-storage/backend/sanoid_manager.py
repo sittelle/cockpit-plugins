@@ -3,6 +3,7 @@
 Sanoid Configuration Manager.
 Parses, creates, updates, and deletes dataset snapshot schedules in /etc/sanoid/sanoid.conf.
 """
+import re
 from typing import Any, Dict, List, Optional
 
 TEMPLATE_PREFIX = "template_"
@@ -23,6 +24,49 @@ KNOWN_POLICY_KEYS = (
     "recursive",
     "process_children_only",
 )
+
+# Retention-count fields: must be plain non-negative integers.
+INTEGER_POLICY_KEYS = frozenset({"frequently", "hourly", "daily", "monthly", "yearly"})
+
+# Boolean fields: coerced to "yes"/"no", never passed through as raw strings.
+BOOLEAN_POLICY_KEYS = frozenset(
+    {"autosnap", "autoprune", "recursive", "process_children_only"}
+)
+
+# Template names are used as INI section suffixes; keep them to a safe charset
+# so a policy value can never inject a new section or directive into sanoid.conf.
+SAFE_TEMPLATE_NAME_RE = re.compile(r"^[a-zA-Z0-9_\-]+$")
+
+
+def _validate_policy_value(key: str, val: Any) -> Any:
+    """Coerces and validates a single policy field, rejecting anything that
+    could break out of its INI line (newlines, section markers, etc.)."""
+    if key in INTEGER_POLICY_KEYS:
+        try:
+            return int(str(val).strip())
+        except (TypeError, ValueError):
+            raise ValueError(f"Invalid integer value for '{key}': {val!r}")
+
+    if key in BOOLEAN_POLICY_KEYS:
+        val_str = str(val).strip().lower()
+        if val_str in BOOL_TRUE_VALUES:
+            return True
+        if val_str in BOOL_FALSE_VALUES:
+            return False
+        raise ValueError(f"Invalid boolean value for '{key}': {val!r}")
+
+    if key == "use_template":
+        val_str = str(val).strip()
+        if not SAFE_TEMPLATE_NAME_RE.match(val_str):
+            raise ValueError(f"Invalid template name: {val!r}")
+        return val_str
+
+    # Any future/unknown key: reject control characters and INI metacharacters
+    # outright rather than trusting the caller.
+    val_str = str(val)
+    if re.search(r"[\r\n\[\]]", val_str):
+        raise ValueError(f"Invalid character in value for '{key}': {val!r}")
+    return val_str
 
 
 def _parse_val(val_str: str) -> Any:
@@ -120,10 +164,15 @@ def serialize_sanoid_conf(sections: Dict[str, Dict[str, Any]]) -> str:
     lines: List[str] = []
 
     for sec_name, props in sections.items():
+        if re.search(r"[\r\n\[\]]", str(sec_name)):
+            raise ValueError(f"Invalid character in section name: {sec_name!r}")
         lines.append(f"[{sec_name}]")
         for key, val in props.items():
             if val is not None and val != "":
-                lines.append(f"{key} = {_format_val(val)}")
+                formatted = _format_val(val)
+                if re.search(r"[\r\n]", str(key)) or re.search(r"[\r\n]", formatted):
+                    raise ValueError(f"Invalid character in '{key}' value: {val!r}")
+                lines.append(f"{key} = {formatted}")
         lines.append("")
 
     return "\n".join(lines).strip() + "\n"
@@ -134,6 +183,8 @@ def update_sanoid_policy(conf_content: str, policy: Dict[str, Any]) -> str:
     dataset = policy.get("dataset", "").strip()
     if not dataset:
         raise ValueError("Dataset name is required to save Sanoid policy")
+    if re.search(r"[\r\n\[\]]", dataset):
+        raise ValueError(f"Invalid character in dataset name: {dataset!r}")
 
     sections = parse_sanoid_raw_sections(conf_content)
 
@@ -148,7 +199,7 @@ def update_sanoid_policy(conf_content: str, policy: Dict[str, Any]) -> str:
         if k in policy:
             val = policy[k]
             if val is not None and val != "":
-                new_props[k] = val
+                new_props[k] = _validate_policy_value(k, val)
 
     sections[dataset] = new_props
     return serialize_sanoid_conf(sections)
