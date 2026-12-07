@@ -283,6 +283,24 @@ class TestNfsParser(unittest.TestCase):
         self.assertEqual(mock_write.call_args[0][0], nfs_conf)
         self.assertFalse(os.path.exists(f"{nfs_conf}.tmp"))
 
+    def test_save_nfs_global_rejects_injected_newline(self):
+        from backend.nfs_parser import save_nfs_global
+        nfs_conf = os.path.join(self.tmp_dir, "nfs.conf")
+        malicious_settings = {
+            "threads": "8\n[mountd]\nmanage-gids = y\n[nfsd]\nthreads = 8",
+        }
+        ok, msg = save_nfs_global(malicious_settings, nfs_conf)
+        self.assertFalse(ok)
+        self.assertFalse(os.path.exists(nfs_conf))
+
+    def test_save_nfs_global_rejects_non_integer_fields(self):
+        from backend.nfs_parser import save_nfs_global
+        nfs_conf = os.path.join(self.tmp_dir, "nfs.conf")
+        for field in ("threads", "grace_time", "lease_time", "port"):
+            ok, msg = save_nfs_global({field: "1\nextra = injected"}, nfs_conf)
+            self.assertFalse(ok, f"expected rejection for field {field!r}")
+            self.assertIn(field, msg)
+
 
 if __name__ == "__main__":
     unittest.main()

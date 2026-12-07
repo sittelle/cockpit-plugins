@@ -332,8 +332,27 @@ def get_nfs_global(config_path: str = "/etc/nfs.conf") -> Dict[str, Any]:
     }
 
 
+def _validate_nfsd_int(settings: Dict[str, Any], key: str, default: int) -> int:
+    """Coerces a numeric [nfsd] setting to a plain int, rejecting anything
+    that could break out of its config line (e.g. an embedded newline used
+    to inject additional directives/sections into /etc/nfs.conf)."""
+    val = settings.get(key, default)
+    try:
+        return int(str(val).strip())
+    except (TypeError, ValueError):
+        raise ValueError(f"Invalid integer value for '{key}': {val!r}")
+
+
 def save_nfs_global(settings: Dict[str, Any], config_path: str = "/etc/nfs.conf") -> Tuple[bool, str]:
     """Saves global NFS server configuration to /etc/nfs.conf under [nfsd]."""
+    try:
+        threads = _validate_nfsd_int(settings, "threads", 8)
+        grace_time = _validate_nfsd_int(settings, "grace_time", 90)
+        lease_time = _validate_nfsd_int(settings, "lease_time", 90)
+        port = _validate_nfsd_int(settings, "port", 2049)
+    except ValueError as e:
+        return False, str(e)
+
     with file_lock(config_path):
         content = ""
         if os.path.exists(config_path):
@@ -374,14 +393,14 @@ def save_nfs_global(settings: Dict[str, Any], config_path: str = "/etc/nfs.conf"
                 new_lines.append(line)
 
         nfsd_params = [
-            f"threads = {settings.get('threads', 8)}",
+            f"threads = {threads}",
             f"vers3 = {'y' if settings.get('vers3', True) else 'n'}",
             f"vers4 = {'y' if settings.get('vers4', True) else 'n'}",
             f"vers4.1 = {'y' if settings.get('vers4_1', True) else 'n'}",
             f"vers4.2 = {'y' if settings.get('vers4_2', True) else 'n'}",
-            f"grace-time = {settings.get('grace_time', 90)}",
-            f"lease-time = {settings.get('lease_time', 90)}",
-            f"port = {settings.get('port', 2049)}",
+            f"grace-time = {grace_time}",
+            f"lease-time = {lease_time}",
+            f"port = {port}",
         ]
 
         if not nfsd_found:
