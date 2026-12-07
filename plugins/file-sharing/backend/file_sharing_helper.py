@@ -166,9 +166,20 @@ def get_smb_groups() -> List[Dict[str, Any]]:
     return sorted(groups, key=lambda x: x["name"])
 
 
+# Shared allowlist for Unix account/group names passed to groupadd/groupmod/
+# groupdel/gpasswd/smbpasswd. Rejecting anything outside this charset (in
+# particular a leading '-') prevents a name from being parsed as an option
+# by these tools (argument injection).
+SAFE_ACCOUNT_NAME_RE = re.compile(r"^[a-zA-Z0-9_][a-zA-Z0-9_\-\.]*$")
+
+
+def is_safe_account_name(name: Optional[str]) -> bool:
+    return bool(name) and bool(SAFE_ACCOUNT_NAME_RE.match(name))
+
+
 def create_smb_group(name: str, members: Optional[List[str]] = None) -> Tuple[bool, str]:
     """Creates a new Unix group for SMB and optionally adds members."""
-    if not name or not re.match(r"^[a-zA-Z0-9_\-\.]+$", name):
+    if not is_safe_account_name(name):
         return False, f"Invalid group name '{name}'"
 
     if not shutil.which("groupadd"):
@@ -180,21 +191,22 @@ def create_smb_group(name: str, members: Optional[List[str]] = None) -> Tuple[bo
 
     if members and shutil.which("gpasswd"):
         for m in members:
-            if m.strip():
-                run_cmd(["gpasswd", "-a", m.strip(), name])
+            m = m.strip()
+            if m and is_safe_account_name(m):
+                run_cmd(["gpasswd", "-a", m, name])
 
     return True, f"Group '{name}' created successfully"
 
 
 def modify_smb_group(name: str, new_name: Optional[str] = None, members: Optional[List[str]] = None) -> Tuple[bool, str]:
     """Modifies a Unix group name and synchronizes member list."""
-    if not name:
-        return False, "Group name is required"
+    if not is_safe_account_name(name):
+        return False, f"Invalid group name '{name}'"
 
     target_name = name
     if new_name and new_name.strip() and new_name.strip() != name:
         clean_new = new_name.strip()
-        if not re.match(r"^[a-zA-Z0-9_\-\.]+$", clean_new):
+        if not is_safe_account_name(clean_new):
             return False, f"Invalid new group name '{clean_new}'"
         rc, out, err = run_cmd(["groupmod", "-n", clean_new, name])
         if rc != 0:
@@ -208,7 +220,7 @@ def modify_smb_group(name: str, new_name: Optional[str] = None, members: Optiona
         except KeyError:
             current_members = set()
 
-        desired_members = {m.strip() for m in members if m.strip()}
+        desired_members = {m.strip() for m in members if m.strip() and is_safe_account_name(m.strip())}
 
         for m in desired_members - current_members:
             run_cmd(["gpasswd", "-a", m, target_name])
@@ -221,8 +233,8 @@ def modify_smb_group(name: str, new_name: Optional[str] = None, members: Optiona
 
 def delete_smb_group(name: str) -> Tuple[bool, str]:
     """Deletes a Unix group."""
-    if not name:
-        return False, "Group name is required"
+    if not is_safe_account_name(name):
+        return False, f"Invalid group name '{name}'"
 
     if not shutil.which("groupdel"):
         return False, "groupdel utility not found"
@@ -455,6 +467,16 @@ def main():
     subparsers.add_parser("get_zfs_mounts")
 
     args = parser.parse_args()
+
+    smb_user_actions = (
+        "create_smb_user",
+        "set_smb_user_password",
+        "set_smb_user_state",
+        "delete_smb_user",
+    )
+    if args.action in smb_user_actions and not is_safe_account_name(getattr(args, "username", None)):
+        print(json.dumps({"status": "error", "message": f"Invalid username '{getattr(args, 'username', None)}'"}))
+        sys.exit(1)
 
     try:
         if args.action == "get_overview":

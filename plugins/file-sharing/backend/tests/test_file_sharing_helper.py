@@ -539,6 +539,41 @@ Account Flags:        [UD         ]
         ok, msg = file_sharing_helper.delete_smb_group("testgrp")
         self.assertTrue(ok)
 
+    @patch("file_sharing_helper.run_cmd")
+    def test_delete_smb_group_rejects_flag_like_name(self, mock_cmd):
+        # A name starting with '-' must never reach groupdel's argv, where it
+        # could be parsed as an option instead of a group name.
+        ok, msg = file_sharing_helper.delete_smb_group("--force")
+        self.assertFalse(ok)
+        self.assertIn("Invalid group name", msg)
+        mock_cmd.assert_not_called()
+
+    @patch("file_sharing_helper.run_cmd")
+    def test_modify_smb_group_rejects_flag_like_target_name(self, mock_cmd):
+        ok, msg = file_sharing_helper.modify_smb_group("-x", new_name="safe")
+        self.assertFalse(ok)
+        self.assertIn("Invalid group name", msg)
+        mock_cmd.assert_not_called()
+
+    @patch("shutil.which", return_value="/bin/groupadd")
+    @patch("file_sharing_helper.run_cmd", return_value=(0, "", ""))
+    def test_create_smb_group_rejects_flag_like_member(self, mock_cmd, mock_which):
+        ok, msg = file_sharing_helper.create_smb_group("testgrp", ["--shell=/bin/sh"])
+        self.assertTrue(ok)
+        # groupadd is called, but gpasswd must never be called with the
+        # malicious "member" since it fails the safe-name check.
+        calls = [c.args[0] for c in mock_cmd.call_args_list]
+        self.assertTrue(all("gpasswd" not in c for c in calls))
+
+    @patch("sys.argv", ["file_sharing_helper.py", "create_smb_user", "--username=-x", "--password", "secret"])
+    def test_main_rejects_flag_like_username(self):
+        with patch("builtins.print") as mock_print:
+            with self.assertRaises(SystemExit):
+                file_sharing_helper.main()
+            res = json.loads(mock_print.call_args[0][0])
+        self.assertEqual(res["status"], "error")
+        self.assertIn("Invalid username", res["message"])
+
     @patch("sys.argv", ["file_sharing_helper.py", "create_smb_group", "--name", "newgrp", "--members", "alice,bob"])
     @patch("file_sharing_helper.create_smb_group", return_value=(True, "Group created"))
     def test_main_create_smb_group(self, mock_create):
