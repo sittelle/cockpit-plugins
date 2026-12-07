@@ -9,6 +9,7 @@ from backend.config_manager import (
     ensure_user_ownership,
     get_user_config_path,
     resolve_username,
+    get_invoking_username,
     CodeServerConfig,
     DEFAULT_AUTH,
     get_default_port_for_user,
@@ -133,6 +134,22 @@ def test_resolve_username_and_user_config_path():
 
 def test_ensure_user_ownership_handles_errors():
     ensure_user_ownership("/path/file.yaml", username="root")
+
+
+def test_get_invoking_username_ignores_client_value():
+    """get_invoking_username must never be influenced by a client-supplied
+    value -- it only reflects who the OS/pkexec says actually invoked us."""
+    with patch.dict(os.environ, {"SUDO_USER": "alice"}, clear=True):
+        assert get_invoking_username() == "alice"
+
+    with patch.dict(os.environ, {"SUDO_USER": "root"}, clear=True):
+        assert get_invoking_username() is None
+
+    with patch.dict(os.environ, {"LOGNAME": "charlie"}, clear=True):
+        assert get_invoking_username() == "charlie"
+
+    with patch.dict(os.environ, {}, clear=True):
+        assert get_invoking_username() is None
     ensure_user_ownership("/path/file.yaml", username="nonexistent_user_123")
 
 

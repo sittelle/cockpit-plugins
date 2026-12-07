@@ -62,6 +62,20 @@ class CodeServerConfig:
         }
 
 
+def get_invoking_username() -> Optional[str]:
+    """Returns the OS identity of the process that actually invoked this
+    helper (via pkexec/sudo), ignoring any client-supplied value. This is the
+    only identity that should ever be trusted for authorization decisions,
+    since a client-supplied `--user` is not proof of who is really calling."""
+    sudo_user = os.environ.get("SUDO_USER")
+    if sudo_user and sudo_user != "root":
+        return sudo_user
+    logname = os.environ.get("LOGNAME") or os.environ.get("USER")
+    if logname and logname != "root":
+        return logname
+    return None
+
+
 def resolve_username(username: Optional[str] = None) -> str:
     if username and username != "root":
         return username

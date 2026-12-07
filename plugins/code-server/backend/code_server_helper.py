@@ -3,7 +3,7 @@ import argparse
 import json
 import os
 import sys
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 
 _CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 if _CURRENT_DIR not in sys.path:
@@ -16,6 +16,7 @@ try:
         parse_code_server_config,
         write_code_server_config,
         resolve_username,
+        get_invoking_username,
         get_user_uid,
         AUTH_PASSWORD,
     )
@@ -35,6 +36,7 @@ except ImportError:
         parse_code_server_config,
         write_code_server_config,
         resolve_username,
+        get_invoking_username,
         get_user_uid,
         AUTH_PASSWORD,
     )
@@ -47,6 +49,24 @@ except ImportError:
         get_or_create_user_token,
         cleanup_user_session,
     )
+
+
+def _check_user_authorization(requested_user: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Rejects a client-supplied --user that does not match the identity of
+    the process that actually invoked this helper (SUDO_USER/LOGNAME/USER).
+    Returns an error dict if the request should be denied, else None.
+
+    If the invoking identity cannot be determined (e.g. no SUDO_USER/LOGNAME
+    is set, such as a root cron context) the request is allowed through
+    unchanged, preserving prior behavior for non-interactive callers.
+    """
+    invoking_user = get_invoking_username()
+    if requested_user and invoking_user and requested_user != invoking_user:
+        return {
+            "status": "error",
+            "error": "Operating on another user's code-server session is not permitted",
+        }
+    return None
 
 
 def handle_command(args: List[str]) -> Dict[str, Any]:
@@ -79,6 +99,10 @@ def handle_command(args: List[str]) -> Dict[str, Any]:
         parsed = parser.parse_args(args)
     except SystemExit:
         return {"status": "error", "error": "Invalid arguments"}
+
+    auth_error = _check_user_authorization(getattr(parsed, "user", None))
+    if auth_error:
+        return auth_error
 
     if parsed.action == "status":
         ensure_user_dir_permissions(parsed.user)

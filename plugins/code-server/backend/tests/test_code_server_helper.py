@@ -1,4 +1,5 @@
 import json
+import os
 import pytest
 from unittest.mock import patch, MagicMock
 from backend.code_server_helper import handle_command, main
@@ -149,6 +150,58 @@ def test_handle_unknown_and_invalid_command():
 
     res = handle_command(["unknown_cmd"])
     assert res["status"] == "error"
+
+
+def test_rejects_cross_user_status_request():
+    """A caller actually invoked as 'alice' (SUDO_USER) must not be able to
+    read or act on 'victim's code-server session by passing --user victim."""
+    with patch.dict(os.environ, {"SUDO_USER": "alice"}, clear=True):
+        res = handle_command(["status", "--user", "victim"])
+        assert res["status"] == "error"
+        assert "another user" in res["error"]
+
+
+def test_rejects_cross_user_service_action():
+    with patch.dict(os.environ, {"SUDO_USER": "alice"}, clear=True):
+        res = handle_command(["service", "restart", "--user", "victim"])
+        assert res["status"] == "error"
+        assert "another user" in res["error"]
+
+
+def test_rejects_cross_user_session_cleanup():
+    with patch.dict(os.environ, {"SUDO_USER": "alice"}, clear=True):
+        res = handle_command(["session_cleanup", "--user", "victim"])
+        assert res["status"] == "error"
+        assert "another user" in res["error"]
+
+
+def test_allows_matching_user_status_request():
+    with patch.dict(os.environ, {"SUDO_USER": "alice"}, clear=True), \
+         patch("backend.code_server_helper.get_binary_info", return_value={"installed": True}), \
+         patch("backend.code_server_helper.get_service_status", return_value={"active": False, "socket_ready": False}), \
+         patch("backend.code_server_helper.parse_code_server_config") as mock_cfg:
+        mock_obj = MagicMock()
+        mock_obj.to_dict.return_value = {"port": 8080, "auth": "none", "auth_configured": False}
+        mock_cfg.return_value = mock_obj
+
+        res = handle_command(["status", "--user", "alice"])
+        assert res["status"] == "ok"
+
+
+def test_allows_request_when_invoking_identity_unknown():
+    """When SUDO_USER/LOGNAME/USER are unset, the helper cannot verify the
+    caller's identity (e.g. direct root invocation) so falls back to the
+    prior, trusting behavior rather than breaking legitimate callers."""
+    with patch.dict(os.environ, {}, clear=True), \
+         patch("backend.code_server_helper.get_binary_info", return_value={"installed": True}), \
+         patch("backend.code_server_helper.get_service_status", return_value={"active": False, "socket_ready": False}), \
+         patch("backend.code_server_helper.parse_code_server_config") as mock_cfg:
+        mock_obj = MagicMock()
+        mock_obj.to_dict.return_value = {"port": 8080, "auth": "none", "auth_configured": False}
+        mock_cfg.return_value = mock_obj
+
+        res = handle_command(["status", "--user", "anyone"])
+        assert res["status"] == "ok"
 
 
 def test_main_cli_execution():
