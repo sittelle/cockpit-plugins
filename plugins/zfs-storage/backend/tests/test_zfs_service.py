@@ -4,7 +4,7 @@ import sys
 import unittest
 from unittest.mock import patch, MagicMock, mock_open
 
-from backend.zfs_helper import ZfsService, main, validate_name
+from backend.zfs_helper import ZfsService, main, validate_name, validate_device_path
 
 
 class TestZfsServiceActions(unittest.TestCase):
@@ -19,6 +19,34 @@ class TestZfsServiceActions(unittest.TestCase):
             validate_name("tank; rm -rf /")
         with self.assertRaises(ValueError):
             validate_name("")
+
+    def test_validate_device_path(self):
+        self.assertEqual(validate_device_path("/dev/sdb"), "/dev/sdb")
+        self.assertEqual(validate_device_path("/dev/disk/by-id/wwn-0x5"), "/dev/disk/by-id/wwn-0x5")
+        with self.assertRaises(ValueError):
+            validate_device_path("/etc/cron.d/x")
+        with self.assertRaises(ValueError):
+            validate_device_path("/dev/../etc/passwd")
+        with self.assertRaises(ValueError):
+            validate_device_path("relative/path")
+        with self.assertRaises(ValueError):
+            validate_device_path("")
+
+    @patch("backend.zfs_helper.run_cmd")
+    def test_pool_create_rejects_non_device_path(self, mock_run):
+        payload = {
+            "name": "tank",
+            "vdevs": [{"type": "data", "devices": ["/etc/cron.d/evil"]}],
+        }
+        with self.assertRaises(ValueError):
+            self.svc.pool_create(payload)
+        mock_run.assert_not_called()
+
+    @patch("backend.zfs_helper.run_cmd")
+    def test_disk_action_rejects_non_device_path(self, mock_run):
+        with self.assertRaises(ValueError):
+            self.svc.disk_action("replace", "tank", "/dev/sdb", "/etc/passwd")
+        mock_run.assert_not_called()
 
     @patch("backend.zfs_helper.run_cmd")
     @patch("os.path.exists", return_value=False)
@@ -846,13 +874,22 @@ class TestZfsServiceActions(unittest.TestCase):
             self.assertTrue(res["success"])
 
     # Test backend share_dataset delegation to file_sharing_helper.
+    @patch("backend.zfs_helper.ZfsService.get_datasets")
     @patch("backend.zfs_helper.run_cmd")
     @patch("os.path.exists")
-    def test_share_dataset_service(self, mock_exists, mock_run):
+    def test_share_dataset_service(self, mock_exists, mock_run, mock_get_datasets):
+        mock_get_datasets.return_value = [{"name": "tank/share", "mountpoint": "tank/share"}]
+
         # Missing path error
         res_missing = self.svc.share_dataset({})
         self.assertEqual(res_missing["status"], "error")
         self.assertIn("Dataset path is required", res_missing["message"])
+
+        # Unknown mountpoint is rejected (not forwarded to file-sharing at all)
+        res_unknown = self.svc.share_dataset({"path": "/etc", "smb": True})
+        self.assertEqual(res_unknown["status"], "error")
+        self.assertIn("not a known ZFS dataset mountpoint", res_unknown["message"])
+        mock_run.assert_not_called()
 
         # Helper not installed error
         mock_exists.return_value = False

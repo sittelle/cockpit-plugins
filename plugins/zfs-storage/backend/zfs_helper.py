@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import sys
 import os
+import posixpath
 import json
 import re
 import subprocess
@@ -58,6 +59,23 @@ def validate_name(name: str, field_name: str = "Name") -> str:
     if not name or not SAFE_NAME_RE.match(name):
         raise ValueError(f"Invalid {field_name}: '{name}' contains forbidden characters")
     return name
+
+
+def validate_device_path(path: str, field_name: str = "device") -> str:
+    """Validates a vdev/device argument destined for zpool/zfs commands.
+
+    ZFS happily accepts any regular file as a file-backed vdev, so without
+    this check a caller could point zpool/zfs at an arbitrary path (e.g.
+    '/etc/cron.d/x') and have it overwritten with vdev labels as root.
+    Restricting to paths under /dev/ keeps these commands to real block
+    devices, matching what the UI is actually meant to expose.
+    """
+    validate_name(path, field_name)
+    if ".." in path.split("/"):
+        raise ValueError(f"Invalid {field_name}: '{path}' must not contain '..'")
+    if posixpath.normpath(path) != path or not path.startswith("/dev/"):
+        raise ValueError(f"Invalid {field_name}: '{path}' must be a device path under /dev/")
+    return path
 
 
 def run_cmd(args: List[str], check: bool = False) -> subprocess.CompletedProcess:
@@ -378,7 +396,7 @@ class ZfsService:
         for v in payload.get("vdevs", []):
             raw_type = v.get("type", "data")
             v_type = VDevType(raw_type) if raw_type in [e.value for e in VDevType] else VDevType.DATA
-            devices = [validate_name(d, "device") for d in v.get("devices", [])]
+            devices = [validate_device_path(d, "device") for d in v.get("devices", [])]
             draid_data = int(v["draid_data"]) if v.get("draid_data") is not None else None
             draid_spares = int(v["draid_spares"]) if v.get("draid_spares") is not None else None
             is_mirror = bool(v.get("is_mirror", False) or v.get("layout") == "mirror")
@@ -521,6 +539,15 @@ class ZfsService:
         if not path:
             return {"status": "error", "message": "Dataset path is required"}
 
+        known_mountpoints = {
+            ds.get("mountpoint") for ds in self.get_datasets() if ds.get("mountpoint")
+        }
+        if path not in known_mountpoints:
+            return {
+                "status": "error",
+                "message": f"'{path}' is not a known ZFS dataset mountpoint",
+            }
+
         helper = FILE_SHARING_HELPER
         if not os.path.exists(helper):
             return {"status": "error", "message": "File sharing helper is not installed"}
@@ -582,8 +609,8 @@ class ZfsService:
         force: bool = False,
     ) -> Dict[str, Any]:
         pool_name = validate_name(pool, "pool_name")
-        dev = validate_name(device, "device")
-        new_dev = validate_name(new_device, "new_device") if new_device else None
+        dev = validate_device_path(device, "device")
+        new_dev = validate_device_path(new_device, "new_device") if new_device else None
 
         if action == "offline":
             cmd = self.builder.build_pool_offline(pool_name, dev)
