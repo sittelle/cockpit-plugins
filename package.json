@@ -16,6 +16,14 @@
   "overrides": {
     "minimatch@<10": {
       "brace-expansion": "^1.1.21"
-    }
+    },
+    "vite@8": "8.2.6",
+    "glob@13": "14.0.6",
+    "minimatch@10": "11.0.10",
+    "source-map-js": "1.2.2",
+    "vite-plugin-istanbul": {
+      "vite@>=7": "8.2.6"
+    },
+    "minimatch@11": "11.0.10"
   }
 }
